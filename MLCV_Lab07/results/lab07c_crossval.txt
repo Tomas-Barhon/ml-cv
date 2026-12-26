@@ -1,0 +1,9 @@
+This is an example of how the results should look, but generators had a random seed so you will
+not get the exact same values (the results also depend on the implementation).
+Considered parameters are ((weight_0, weight_1), max_depth, min_split, min_leaf_samples, max_leaf_nodes)
+The test set error might be larger than the validation error depending on RNG but they shouldn't be too different.
+
+>>> python .\lab07c_dt_pipeline.py --task=crossval --seed=42
+Smallest mean validation error: 0.030000000000000027
+Selected params: ((1.0, 10.0), 4, 2, 1, 6)
+Test set error rate: 0.020000000000000018

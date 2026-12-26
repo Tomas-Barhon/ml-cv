@@ -1,0 +1,49 @@
+>>> python .\lab07a_dt.py --task=pruning
+==================================================
+Pruning based on cost-complexity summary
+==================================================
+Summary of tree with impurity: 0.00000 pruned by alpha: 0.00000
+Misclassification error (Error rate): 0.0000
+==================================================
+Summary of tree with impurity: 0.00004 pruned by alpha: 0.00002
+Misclassification error (Error rate): 0.0000
+==================================================
+Summary of tree with impurity: 0.00016 pruned by alpha: 0.00004
+Misclassification error (Error rate): 0.0018
+The class "EDIBLE" was misclassified 3 times.
+==================================================
+Summary of tree with impurity: 0.00030 pruned by alpha: 0.00007
+Misclassification error (Error rate): 0.0030
+The class "EDIBLE" was misclassified 5 times.
+==================================================
+Summary of tree with impurity: 0.00046 pruned by alpha: 0.00008
+Misclassification error (Error rate): 0.0065
+The class "EDIBLE" was misclassified 11 times.
+==================================================
+Summary of tree with impurity: 0.00055 pruned by alpha: 0.00009
+Misclassification error (Error rate): 0.0071
+The class "EDIBLE" was misclassified 12 times.
+==================================================
+Summary of tree with impurity: 0.00079 pruned by alpha: 0.00012
+Misclassification error (Error rate): 0.0113
+The class "EDIBLE" was misclassified 19 times.
+==================================================
+Summary of tree with impurity: 0.00098 pruned by alpha: 0.00019
+Misclassification error (Error rate): 0.0214
+The class "EDIBLE" was misclassified 36 times.
+==================================================
+Summary of tree with impurity: 0.00199 pruned by alpha: 0.00050
+Misclassification error (Error rate): 0.0404
+The class "EDIBLE" was misclassified 68 times.
+==================================================
+Summary of tree with impurity: 0.00375 pruned by alpha: 0.00088
+Misclassification error (Error rate): 0.0873
+The class "EDIBLE" was misclassified 147 times.
+==================================================
+Summary of tree with impurity: 0.01841 pruned by alpha: 0.00366
+Misclassification error (Error rate): 0.4371
+The class "EDIBLE" was misclassified 736 times.
+==================================================
+Summary of tree with impurity: 0.02234 pruned by alpha: 0.00393
+Misclassification error (Error rate): 0.5333
+The class "EDIBLE" was misclassified 898 times.
