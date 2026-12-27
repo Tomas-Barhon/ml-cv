@@ -29,12 +29,12 @@ parser.add_argument(
     "--seed", default=DEFAULT_SEED, type=int, help="Random seed for reproducibility."
 )
 
-SPACE_THRESHOLD = 40  # pixels
-AREA_VALID_LETTER_THRESHOLD = 100  # pixels
-INITIAL_LINE_PIXEL = 50  # pixels
-CHARACTER_INNER_SIZE = 24  # fit ink inside a 28x28 input with a small margin
+SPACE_THRESHOLD = 40  # what we consider as space between characters in pixels
+AREA_VALID_LETTER_THRESHOLD = 100  # too small to be a valid letter in pixels
+CHARACTER_INNER_SIZE = 24  # fit box inside 28x28 with margin
 
 
+# just easier to work with
 @dataclass
 class BoundedCharacter:
     image: np.ndarray
@@ -50,6 +50,9 @@ class BoundedCharacter:
 
 
 class Book:
+    """Basically one maze run, stores all pages
+    and matches phrases to commands"""
+
     def __init__(self, pages: List[Page], phrases: utils.Phrases) -> None:
         self.pages = pages
         self._phrases = phrases
@@ -60,6 +63,7 @@ class Book:
             self.matched_phrases, [page.page_number for page in pages]
         )
 
+    # based on page numbers sort and put into commands
     def _phrases_to_ordered_commands(
         self, phrases: List[List[str]], page_numbers: List[int]
     ) -> List[str]:
@@ -71,6 +75,7 @@ class Book:
                 ordered_commands.append(command)
         return ordered_commands
 
+    # matching phrase similarity based on edit distance
     def _match_levenshtein_phrases(
         self, classified_lines: List[List[str]]
     ) -> List[str]:
@@ -105,6 +110,9 @@ class Book:
 
 
 class Page:
+    """One page of the run. Gets already BoundedCharacter
+    does postprocessing and classification of characters and page number"""
+
     def __init__(
         self,
         characters: List[BoundedCharacter],
@@ -112,28 +120,36 @@ class Page:
         dig_classifier_path: Path,
         device: torch.device,
     ) -> None:
+        # get rid of too small component idenfitied
         self.characters: List[BoundedCharacter] = self._remove_small_components(
             characters
         )
+        # the bounding boxes are not perfect so we try to merge them if they overlap
         self.lines: List[List[BoundedCharacter]] = [
             self._merge_overlapping_components(line) for line in self.chars_to_lines()
         ]
         self.characters = [char for line in self.lines for char in line]
+
+        # I made a custom class which holds both classifiers loaded from chekpoints
         self.classifier = PageClassifier.from_checkpoints(
             char_classifier_path, dig_classifier_path, device
         )
 
+        # the scale adjustment for the network
         self._rescale_characters()
+
+        # classification
         self.page_number: int = self.classifier.classify_page(self)
         self.predicted_lines: List[List[str]] = (
             self.classifier.predict_characters_in_page(self)
         )
 
+    # group characters into lines based on their vertical position
     def chars_to_lines(self) -> List[List[BoundedCharacter]]:
         lines: List[List[BoundedCharacter]] = []
         line_bottom = -1
 
-        # Characters in the same row have overlapping vertical bounds.
+        # characters in the same row have overlapping vertical bounds
         for char in sorted(self.characters, key=lambda c: c.top):
             if not lines or char.top > line_bottom:
                 lines.append([])
@@ -152,12 +168,14 @@ class Page:
     ) -> List[BoundedCharacter]:
         return [char for char in characters if char.area >= AREA_VALID_LETTER_THRESHOLD]
 
+    # here we merge artifacts from bounding boxes and can overlap
     @staticmethod
     def _merge_overlapping_components(
         characters: List[BoundedCharacter],
     ) -> List[BoundedCharacter]:
         merged: List[BoundedCharacter] = []
-        for char in characters:  # already sorted from left to right
+        for char in characters:
+            # keep a separate box: no overlap
             if (
                 not merged
                 or char.left >= merged[-1].right
@@ -167,12 +185,14 @@ class Page:
                 merged.append(char)
                 continue
 
+            # make a new box large enough to hold both
             previous = merged[-1]
             top = min(previous.top, char.top)
             left = previous.left
             bottom = max(previous.bottom, char.bottom)
             right = max(previous.right, char.right)
             image = np.zeros((bottom - top, right - left), dtype=previous.image.dtype)
+            # copy the previous piece into its position in the larger box
             image[
                 previous.top - top : previous.bottom - top,
                 previous.left - left : previous.right - left,
@@ -182,10 +202,14 @@ class Page:
                 char.left - left : char.right - left,
             ]
             np.maximum(patch, char.image, out=patch)
+            # replace the previous box with the combined one
             merged[-1] = BoundedCharacter(image, top, left, bottom, right)
 
         return merged
 
+    # this method rescales the image into format suitable for classifier
+    # we try to keep aspect ratio and fit the image
+    # inside 28x28 box with some margin
     def _rescale_characters(
         self, target_height: int = 28, target_width: int = 28
     ) -> None:
@@ -199,29 +223,37 @@ class Page:
             new_height = min(inner_height, max(1, round(height * scale)))
             new_width = min(inner_width, max(1, round(width * scale)))
 
+            # sciimage resize
             resized = resize(
                 char.image,
                 (new_height, new_width),
                 anti_aliasing=True,
                 preserve_range=True,
             ).astype(np.float32)
+
             padded = np.zeros((target_height, target_width), dtype=np.float32)
             top = (target_height - new_height) // 2
             left = (target_width - new_width) // 2
+            # insert image into the center of the padded box
             padded[top : top + new_height, left : left + new_width] = resized
+            # save back adjusted
             char.image = padded
 
 
 class PageClassifier:
+    """Class holding both classifiers trained in training."""
+
     def __init__(self, char_model: SmallCNN, dig_model: SmallCNN, device: torch.device):
         self.char_model = char_model
         self.dig_model = dig_model
         self.device = device
 
+    # load saved
     @classmethod
     def from_checkpoints(
         cls, char_classifier_path: Path, dig_classifier_path: Path, device: torch.device
     ) -> "PageClassifier":
+        # load and switch to inference mode
         char_model = SmallCNN(num_classes=26).to(device)
         char_model.load_state_dict(
             torch.load(char_classifier_path, map_location=device)
@@ -243,20 +275,24 @@ class PageClassifier:
                 torch.from_numpy(char.image).unsqueeze(0).unsqueeze(0).to(self.device)
             )
             predicted_digit = self.dig_model.predict(char_tensor)
+            # concat as strings then convert
             page_n_str += str(predicted_digit.item())
         return int(page_n_str)
 
+    # goes over the page and predicts individual characters
     def predict_characters_in_page(self, page: Page) -> List[List[str]]:
         predicted_lines: List[List[str]] = []
         for line_index, line in enumerate(page.lines):
             predicted_line: List[str] = []
             for char_index, char in enumerate(line):
+                # detect line based on distance of BBs
                 if (
                     line_index < len(page.lines) - 1
                     and char_index > 0
                     and char.left - line[char_index - 1].right > SPACE_THRESHOLD
                 ):
                     predicted_line.append(" ")
+                # model prediction
                 char_tensor = (
                     torch.from_numpy(char.image)
                     .unsqueeze(0)
@@ -276,6 +312,8 @@ class PageClassifier:
 
 
 class SmallCNN(torch.nn.Module):
+    """A small convolutional neural network for character classification."""
+
     def __init__(self, num_classes: int):
         super().__init__()
         self.conv1 = torch.nn.Conv2d(1, 32, kernel_size=3, stride=1, padding=1)
@@ -307,17 +345,18 @@ class SolveEnum(Enum):
     ORDERED_COMMANDS = 3
 
 
+# pytorch dataset for Emnist data
 class EMNISTDataset(Dataset):
     def __init__(self, path: Path, *, letters: bool):
         with np.load(path) as data:
             images = data["imgs"].astype(np.float32)
             labels = data["labels"].astype(np.int64)
 
-        # The supplied letter labels are 10–35 (A–Z) so we convert
+        # supplied letter labels are 10–35 (A–Z) so we convert
         if letters:
             labels -= 10
 
-        # add channel dimension
+        # add channels
         self.images = torch.from_numpy(images[:, None, :, :])
         self.labels = torch.from_numpy(labels)
 
@@ -329,6 +368,13 @@ class EMNISTDataset(Dataset):
 
 
 class AugmentedEMNISTDataset(Dataset):
+    """Since I wanted to make the training more robust to the
+    different data that we have in the pages I added some
+    small perturbations to the images to make it more robust.
+    Just basic image augmentation seems to help with generalization
+    for the maze pages.
+    """
+
     def __init__(self, dataset: Subset, seed: int):
         self.dataset = dataset
         self.rng = random.Random(seed)
@@ -338,9 +384,11 @@ class AugmentedEMNISTDataset(Dataset):
 
     def __getitem__(self, index):
         image, label = self.dataset[index]
+        # only with 30% probability we perturb the image
         if self.rng.random() >= 0.7:
             return image, label
 
+        # we do either roation or small shift
         rotated = rotate(
             image[0].numpy(),
             angle=self.rng.uniform(-5, 5),
@@ -350,6 +398,7 @@ class AugmentedEMNISTDataset(Dataset):
             cval=0,
             preserve_range=True,
         ).astype(np.float32)
+
         dy, dx = self.rng.randint(-1, 1), self.rng.randint(-1, 1)
         height, width = rotated.shape
         shifted = np.zeros_like(rotated)
@@ -403,7 +452,8 @@ class PageReader:
             )
 
         else:
-            print("Loading the solution from saved files.")
+            pass
+            # I load the models directly in solve nothing to do here
 
     def solve(
         self, pages: np.ndarray
@@ -413,9 +463,13 @@ class PageReader:
         # all pages and return the text you extracted from each page, phrases which you
         # matched on each page (both in the input order of the pages) and the final list
         # of movement commands in the correct order according to the page numbers.
+
+        # just create page objects that handle the logic
         page_objects = list(self._pages_to_page_objects(pages))
+
         book = Book(page_objects, self._phrases)
 
+        # here we jsut extract everything from book
         classified_text: List[List[str]] = [
             ["".join(line) for line in page.predicted_lines] for page in book.pages
         ]
@@ -434,8 +488,10 @@ class PageReader:
             SolveEnum.ORDERED_COMMANDS: ordered_commands,
         }
 
+    # convert pages from raw to object
     def _pages_to_page_objects(self, pages: np.ndarray) -> Generator[Page, Any, Any]:
         for page in pages:
+            # create raw BoundedCharacters
             characters = self._extract_characters_from_page(page)
             page_obj = Page(
                 characters,
@@ -445,6 +501,7 @@ class PageReader:
             )
             yield page_obj
 
+    # use the scikit-image to extract the connected components
     def _extract_characters_from_page(self, page: np.ndarray) -> List[BoundedCharacter]:
         labeled_page = label(page > 0, connectivity=2)
         regions = regionprops(labeled_page)
@@ -455,6 +512,9 @@ class PageReader:
             characters.append(BoundedCharacter(char_image, top, left, bottom, right))
         return characters
 
+    # standard pytorch training loop
+    # we split 80/20 train/val and train on augmented dataset
+    #
     def _train_emnist_classifier(self, filename: Path, letters: bool = True) -> None:
         # set pytorch seed
         torch.manual_seed(self.seed)
@@ -463,7 +523,7 @@ class PageReader:
         print(base_path)
         dataset_full = EMNISTDataset(base_path / filename, letters=letters)
 
-        # stratified split
+        # stratified split to have balacned classes
         train_indices, val_indices = train_test_split(
             np.arange(len(dataset_full)),
             test_size=0.2,
@@ -483,10 +543,9 @@ class PageReader:
         model = SmallCNN(num_classes=26 if letters else 10).to(device)
         loss_fn = torch.nn.CrossEntropyLoss()
         optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
-
         best_val_accuracy = 0.0
 
-        # Training loop
+        # training loop
         for epoch in range(self.epochs):
             model.train()
             for images, labels in train_loader:
@@ -497,7 +556,7 @@ class PageReader:
                 loss.backward()
                 optimizer.step()
 
-            # Validation loop
+            # validation loop
             model.eval()
             val_loss = 0.0
             correct = 0
@@ -512,12 +571,12 @@ class PageReader:
                     total += labels.size(0)
                     correct += (predicted == labels).sum().item()
 
-            # Calculate average validation loss and accuracy
+            # calculate average validation loss and accuracy
             val_loss /= len(val_loader)
             accuracy = 100 * correct / total
             if accuracy > best_val_accuracy:
                 best_val_accuracy = accuracy
-                # save the best checkpoint
+                # save the best checkpoint based on validation accuracy
                 model_path = (
                     base_path / f"best_model_{'letters' if letters else 'digits'}.pth"
                 )
